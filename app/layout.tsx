@@ -18,8 +18,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Poker Arena",
-  description: "Real-time multiplayer Texas Hold'em",
+  title: "Truth or Dare Strip",
+  description: "Original game combining truth or dare and stripping",
 };
 
 export default function RootLayout({
