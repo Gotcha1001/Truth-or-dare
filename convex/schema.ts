@@ -1,23 +1,24 @@
-
-
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
-// ────────────────────────────────────────────────────────────────────────────
-// 🎰 CLASSIC 5-CARD DRAW STRIP POKER
+// ─────────────────────────────────────────────────────────────────────
+// 🎴 STRIPPED DOWN — Truth or Dare Card Game
 //
 // Rules:
-//   • Each player gets 5 hole cards
-//   • Betting round 1 (check / bet / call / fold)
-//   • Draw phase — discard & redraw up to 3 cards
-//   • Betting round 2 (check / bet / call / fold)
-//   • Showdown — worst hand loses 1 clothing piece
-//   • 5 pieces each: 👟👟🧦🧦👖👔👙  (shoes×2, socks×2, pants, shirt, underwear)
-//   • Run out → eliminated. Last clothed player wins.
+//   • Each player starts with 10 Lives
+//   • On your turn: draw a card (Truth / Dare / Special)
+//   • Complete challenge → no consequence
+//   • Fail → -2 Lives
+//   • Decline → remove 1 clothing item
+//   • Reach 0 Lives → strip fully + draw Forfeit card
+//   • Refuse Forfeit → eliminated
+//   • Complete Forfeit → re-enter with 3 Lives
+//   • Last player remaining wins
 //
-// Phases:
-//   deal → betting1 → draw → betting2 → showdown
-// ────────────────────────────────────────────────────────────────────────────
+// Card types: truth | dare | special | forfeit
+// Special subtypes: skip | reverse | double_down | shield | strip_bomb |
+//                   life_steal | swap_cards | group_vote | wild | lightning
+// ─────────────────────────────────────────────────────────────────────
 
 export default defineSchema({
   users: defineTable({
@@ -36,11 +37,16 @@ export default defineSchema({
     status: v.union(
       v.literal("waiting"),
       v.literal("playing"),
-      v.literal("finished")
+      v.literal("finished"),
     ),
     maxPlayers: v.number(),
     playerIds: v.array(v.string()),
-    startingLives: v.number(), // default 5
+    startingLives: v.number(), // default 10
+    deckMode: v.union(
+      v.literal("mild"),
+      v.literal("spicy"),
+      v.literal("mixed"),
+    ),
     createdAt: v.number(),
   }).index("by_status", ["status"]),
 
@@ -52,8 +58,12 @@ export default defineSchema({
     isBot: v.boolean(),
     isReady: v.boolean(),
     isConnected: v.boolean(),
-    lives: v.number(),      // clothing pieces remaining
+    lives: v.number(),
+    clothingCount: v.number(), // items remaining (starts 7)
+    isEliminated: v.boolean(),
     seatIndex: v.number(),
+    // JSON: array of special card subtypes held in hand e.g. ["shield","skip"]
+    heldCards: v.string(),
   })
     .index("by_room", ["roomId"])
     .index("by_user_room", ["userId", "roomId"]),
@@ -61,47 +71,47 @@ export default defineSchema({
   games: defineTable({
     roomId: v.id("rooms"),
 
-    // ── Cards ──────────────────────────────────────────────────────────────
-    deck: v.array(v.string()),
-    // JSON: { [playerId]: ["AS","KH","2D","7C","QS"] }
-    holeCards: v.string(),
+    // ── Deck state ───────────────────────────────────────────────────
+    // JSON: shuffled array of card objects { id, type, subtype?, category?, text }
+    deck: v.string(),
+    // JSON: cards that have been played/discarded
+    discardPile: v.string(),
 
-    // ── Game flow ──────────────────────────────────────────────────────────
+    // ── Current turn ─────────────────────────────────────────────────
     phase: v.union(
-      v.literal("betting1"),   // first betting round after deal
-      v.literal("draw"),       // players discard & draw
-      v.literal("betting2"),   // second betting round after draw
-      v.literal("showdown")    // reveal & penalise loser
+      v.literal("draw"), // waiting for current player to draw
+      v.literal("challenge"), // card drawn, player must respond
+      v.literal("consequence"), // player chose outcome (complete/fail/decline)
+      v.literal("special"), // special card effect resolving
+      v.literal("forfeit"), // player at 0 lives drawing forfeit
+      v.literal("finished"), // game over
     ),
-
-    // Index into playerOrder of who acts next
     currentPlayerIndex: v.number(),
-    dealerIndex: v.number(),
     playerOrder: v.array(v.string()),
+    turnDirection: v.union(v.literal("clockwise"), v.literal("counter")),
 
-    // JSON: { [playerId]: "active" | "folded" }
+    // JSON: current card on the table { id, type, subtype?, category, text }
+    currentCard: v.optional(v.string()),
+
+    // JSON: { [playerId]: "active" | "eliminated" }
     playerStates: v.string(),
 
-    // JSON: { [playerId]: boolean } — has this player acted this betting round?
-    actedThisRound: v.string(),
+    // ── Special card resolution ───────────────────────────────────────
+    // For group_vote: JSON { votes: { [playerId]: string }, targetOptions: string[] }
+    pendingVote: v.optional(v.string()),
+    // For lightning: JSON { responses: { [playerId]: boolean } }
+    pendingLightning: v.optional(v.string()),
+    // For double_down: whether the current player must draw 2
+    doubleDrawActive: v.boolean(),
 
-    // JSON: { [playerId]: boolean } — has this player completed their draw?
-    drawnThisRound: v.string(),
-
-    // ── Results ────────────────────────────────────────────────────────────
+    // ── Log ──────────────────────────────────────────────────────────
     lastAction: v.optional(v.string()),
-    winnerId: v.optional(v.string()),
-    winnerIds: v.optional(v.array(v.string())),
-    loserId: v.optional(v.string()),
-    loserIds: v.optional(v.array(v.string())),
-    winningHand: v.optional(v.string()),
-    losingHand: v.optional(v.string()),
+    actionLog: v.string(), // JSON array of last 10 actions
 
-    status: v.union(
-      v.literal("active"),
-      v.literal("finished")
-    ),
-    handNumber: v.number(),
+    // ── Results ──────────────────────────────────────────────────────
+    winnerId: v.optional(v.string()),
+    status: v.union(v.literal("active"), v.literal("finished")),
+    roundNumber: v.number(),
     createdAt: v.number(),
   }).index("by_room", ["roomId"]),
 

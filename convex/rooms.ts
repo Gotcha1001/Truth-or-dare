@@ -1,9 +1,24 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 
+// ─────────────────────────────────────────────────────────────────────
+// rooms.ts  —  Updated for Stripped Down (Truth or Dare)
+// Key changes vs poker version:
+//   • createRoom accepts deckMode field
+//   • players initialised with clothingCount + isEliminated + heldCards
+//   • startingLives default 10 (was 5)
+// ─────────────────────────────────────────────────────────────────────
+
+const STARTING_LIVES = 10;
+const STARTING_CLOTHING = 7;
+
 export const listOpenRooms = query({
   handler: async (ctx) =>
-    ctx.db.query("rooms").withIndex("by_status", q => q.eq("status", "waiting")).order("desc").take(20),
+    ctx.db
+      .query("rooms")
+      .withIndex("by_status", (q) => q.eq("status", "waiting"))
+      .order("desc")
+      .take(20),
 });
 
 export const getRoom = query({
@@ -14,7 +29,10 @@ export const getRoom = query({
 export const getRoomPlayers = query({
   args: { roomId: v.id("rooms") },
   handler: async (ctx, { roomId }) =>
-    ctx.db.query("players").withIndex("by_room", q => q.eq("roomId", roomId)).collect(),
+    ctx.db
+      .query("players")
+      .withIndex("by_room", (q) => q.eq("roomId", roomId))
+      .collect(),
 });
 
 export const createRoom = mutation({
@@ -25,9 +43,13 @@ export const createRoom = mutation({
     avatarUrl: v.optional(v.string()),
     maxPlayers: v.number(),
     startingLives: v.optional(v.number()),
+    deckMode: v.optional(
+      v.union(v.literal("mild"), v.literal("spicy"), v.literal("mixed")),
+    ),
   },
   handler: async (ctx, args) => {
-    const lives = args.startingLives ?? 5; // 🔥 default 5 clothing pieces
+    const lives = args.startingLives ?? STARTING_LIVES;
+    const mode = args.deckMode ?? "mixed";
 
     const roomId = await ctx.db.insert("rooms", {
       name: args.name,
@@ -37,6 +59,7 @@ export const createRoom = mutation({
       maxPlayers: args.maxPlayers,
       playerIds: [args.hostId],
       startingLives: lives,
+      deckMode: mode,
       createdAt: Date.now(),
     });
 
@@ -49,7 +72,10 @@ export const createRoom = mutation({
       isReady: false,
       isConnected: true,
       lives,
+      clothingCount: STARTING_CLOTHING,
+      isEliminated: false,
       seatIndex: 0,
+      heldCards: "[]",
     });
 
     return roomId;
@@ -67,12 +93,19 @@ export const joinRoom = mutation({
     const room = await ctx.db.get(args.roomId);
     if (!room) throw new Error("Room not found");
     if (room.status !== "waiting") throw new Error("Game already started");
-    if (room.playerIds.length >= room.maxPlayers) throw new Error("Room is full");
+    if (room.playerIds.length >= room.maxPlayers)
+      throw new Error("Room is full");
     if (room.playerIds.includes(args.userId)) return args.roomId;
 
-    const players = await ctx.db.query("players").withIndex("by_room", q => q.eq("roomId", args.roomId)).collect();
+    const players = await ctx.db
+      .query("players")
+      .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
+      .collect();
 
-    await ctx.db.patch(args.roomId, { playerIds: [...room.playerIds, args.userId] });
+    await ctx.db.patch(args.roomId, {
+      playerIds: [...room.playerIds, args.userId],
+    });
+
     await ctx.db.insert("players", {
       roomId: args.roomId,
       userId: args.userId,
@@ -82,7 +115,10 @@ export const joinRoom = mutation({
       isReady: false,
       isConnected: true,
       lives: room.startingLives,
+      clothingCount: STARTING_CLOTHING,
+      isEliminated: false,
       seatIndex: players.length,
+      heldCards: "[]",
     });
 
     return args.roomId;
@@ -94,16 +130,22 @@ export const addBot = mutation({
   handler: async (ctx, args) => {
     const room = await ctx.db.get(args.roomId);
     if (!room) throw new Error("Room not found");
-    if (room.hostId !== args.requesterId) throw new Error("Only host can add bots");
-    if (room.playerIds.length >= room.maxPlayers) throw new Error("Room is full");
+    if (room.hostId !== args.requesterId)
+      throw new Error("Only host can add bots");
+    if (room.playerIds.length >= room.maxPlayers)
+      throw new Error("Room is full");
 
-    const players  = await ctx.db.query("players").withIndex("by_room", q => q.eq("roomId", args.roomId)).collect();
-    const botCount = players.filter(p => p.isBot).length;
-    const botNames = ["Bot Ace", "Bot River", "Bot Bluff", "Bot Royal"];
-    const botId    = `bot_${Date.now()}`;
-    const botName  = botNames[botCount] ?? `Bot ${botCount + 1}`;
+    const players = await ctx.db
+      .query("players")
+      .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
+      .collect();
+    const botCount = players.filter((p) => p.isBot).length;
+    const botNames = ["Bot Alexa", "Bot Riley", "Bot Quinn", "Bot Jordan"];
+    const botId = `bot_${Date.now()}`;
+    const botName = botNames[botCount] ?? `Bot ${botCount + 1}`;
 
     await ctx.db.patch(args.roomId, { playerIds: [...room.playerIds, botId] });
+
     await ctx.db.insert("players", {
       roomId: args.roomId,
       userId: botId,
@@ -112,7 +154,10 @@ export const addBot = mutation({
       isReady: true,
       isConnected: true,
       lives: room.startingLives,
+      clothingCount: STARTING_CLOTHING,
+      isEliminated: false,
       seatIndex: players.length,
+      heldCards: "[]",
     });
   },
 });
@@ -122,32 +167,72 @@ export const leaveRoom = mutation({
   handler: async (ctx, args) => {
     const room = await ctx.db.get(args.roomId);
     if (!room) return;
-    const player = await ctx.db.query("players").withIndex("by_user_room", q => q.eq("userId", args.userId).eq("roomId", args.roomId)).first();
+
+    const player = await ctx.db
+      .query("players")
+      .withIndex("by_user_room", (q) =>
+        q.eq("userId", args.userId).eq("roomId", args.roomId),
+      )
+      .first();
     if (player) await ctx.db.delete(player._id);
-    const newIds = room.playerIds.filter(id => id !== args.userId);
-    if (newIds.length === 0) { await ctx.db.delete(args.roomId); return; }
-    const hostPlayer = await ctx.db.query("players").withIndex("by_user_room", q => q.eq("userId", newIds[0]).eq("roomId", args.roomId)).first();
-    await ctx.db.patch(args.roomId, { playerIds: newIds, hostId: newIds[0], hostName: hostPlayer?.name ?? "Unknown" });
+
+    const newIds = room.playerIds.filter((id) => id !== args.userId);
+    if (newIds.length === 0) {
+      await ctx.db.delete(args.roomId);
+      return;
+    }
+
+    const hostPlayer = await ctx.db
+      .query("players")
+      .withIndex("by_user_room", (q) =>
+        q.eq("userId", newIds[0]).eq("roomId", args.roomId),
+      )
+      .first();
+    await ctx.db.patch(args.roomId, {
+      playerIds: newIds,
+      hostId: newIds[0],
+      hostName: hostPlayer?.name ?? "Unknown",
+    });
   },
 });
 
 export const setReady = mutation({
   args: { roomId: v.id("rooms"), userId: v.string(), isReady: v.boolean() },
   handler: async (ctx, args) => {
-    const player = await ctx.db.query("players").withIndex("by_user_room", q => q.eq("userId", args.userId).eq("roomId", args.roomId)).first();
+    const player = await ctx.db
+      .query("players")
+      .withIndex("by_user_room", (q) =>
+        q.eq("userId", args.userId).eq("roomId", args.roomId),
+      )
+      .first();
     if (player) await ctx.db.patch(player._id, { isReady: args.isReady });
   },
 });
 
 export const sendMessage = mutation({
-  args: { roomId: v.id("rooms"), userId: v.string(), userName: v.string(), text: v.string() },
+  args: {
+    roomId: v.id("rooms"),
+    userId: v.string(),
+    userName: v.string(),
+    text: v.string(),
+  },
   handler: async (ctx, args) => {
-    await ctx.db.insert("messages", { roomId: args.roomId, userId: args.userId, userName: args.userName, text: args.text, createdAt: Date.now() });
+    await ctx.db.insert("messages", {
+      roomId: args.roomId,
+      userId: args.userId,
+      userName: args.userName,
+      text: args.text,
+      createdAt: Date.now(),
+    });
   },
 });
 
 export const getMessages = query({
   args: { roomId: v.id("rooms") },
   handler: async (ctx, { roomId }) =>
-    ctx.db.query("messages").withIndex("by_room", q => q.eq("roomId", roomId)).order("asc").take(100),
+    ctx.db
+      .query("messages")
+      .withIndex("by_room", (q) => q.eq("roomId", roomId))
+      .order("asc")
+      .take(100),
 });

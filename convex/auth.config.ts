@@ -3,7 +3,7 @@
 const authConfig = {
   providers: [
     {
-      domain: "https://positive-mastodon-48.clerk.accounts.dev",
+      domain: "https://harmless-monitor-43.clerk.accounts.dev",
       applicationID: "convex", // ← must be "convex", not a dynamic env var
     },
   ],
